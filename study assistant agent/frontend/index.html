@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Study Assistant Agent</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+    <div class="container">
+
+        <h1>Study Assistant Agent</h1>
+        <p class="subtitle">Prompt Engineering and Intelligent FAQ Assistant</p>
+        <p id="mock-banner" class="mock-banner" hidden>
+            Mock mode: no API key found, so answers are placeholders.
+        </p>
+
+        <div class="techniques">
+            <button id="btn-zero-shot" class="active" onclick="selectTechnique('zero-shot')">Zero-Shot</button>
+            <button id="btn-few-shot" onclick="selectTechnique('few-shot')">Few-Shot</button>
+            <button id="btn-role" onclick="selectTechnique('role')">Role Prompting</button>
+            <button id="btn-faq" onclick="selectTechnique('faq')">Intelligent FAQ</button>
+            <button id="btn-compare" onclick="selectTechnique('compare')">Compare All 3</button>
+        </div>
+
+        <p id="selected">Selected Technique: Zero-Shot Prompting</p>
+
+        <textarea id="question" maxlength="1000"
+            placeholder="Enter your study-related question..."></textarea>
+
+        <button id="ask-button" class="ask-button" onclick="askAssistant()">Ask Assistant</button>
+
+        <div id="single-result" class="answer-box">
+            <h2>Answer</h2>
+            <p id="answer">Your answer will appear here.</p>
+            <details id="prompt-details" hidden>
+                <summary>Show the prompt sent to the LLM</summary>
+                <pre id="prompt-text"></pre>
+            </details>
+        </div>
+
+        <div id="compare-result" class="compare-grid" hidden></div>
+
+    </div>
+    <script src="script.js"></script>
+</body>
+
+</html>
