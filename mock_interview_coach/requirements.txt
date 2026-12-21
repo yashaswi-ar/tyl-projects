@@ -1,0 +1,12 @@
+streamlit
+chromadb
+sentence-transformers
+langchain
+langchain-groq
+pandas
+openpyxl
+pymupdf
+pdfplumber
+groq
+python-dotenv
+requests

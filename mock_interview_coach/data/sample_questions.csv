@@ -1,0 +1,6 @@
+id,company,role,category,topic,difficulty,year,times_asked,question,expected_keywords,follow_up
+GEN_001,General,Software Engineer,Technical,OOP Concepts,1,2024,1,Explain encapsulation and abstraction with a simple everyday example.,encapsulation;abstraction;data hiding;class;interface,How do they differ in design intent?
+GEN_002,General,Software Engineer,Programming,Arrays & Strings,1,2024,1,Write a function to reverse a string in place and state its time complexity.,two pointers;reverse;in place;O(n);complexity,What changes if strings are immutable in your language?
+GEN_003,General,Software Engineer,Technical,DBMS & SQL,1,2024,1,What is the difference between PRIMARY KEY and UNIQUE constraint?,primary key;unique;not null;constraint;index,Can a table have multiple unique constraints?
+GEN_004,General,Software Engineer,Aptitude,Logical Reasoning,1,2024,1,"If A completes a task in 10 days and B in 15 days, how many days do they take together?",work rate;1/10;1/15;6 days;combined rate,How would you solve if B leaves 2 days before completion?
+GEN_005,General,Software Engineer,HR,Career Goals,1,2024,1,Where do you see your technical skills growing over the next two years?,learning;growth;problem solving;ownership;role,Which concrete skill are you building this month?

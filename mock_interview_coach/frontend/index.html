@@ -1,0 +1,312 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root { --fg:#262730; --muted:#6b7280; --accent:#ff4b4b; --card:#f0f2f6; --ok:#16a34a; }
+  html, body { margin:0; padding:0; font-family:"Source Sans Pro", system-ui, sans-serif; color:var(--fg); background:transparent; }
+  .status { display:inline-flex; align-items:center; gap:8px; font-weight:600; padding:6px 14px; border-radius:999px; background:var(--card); }
+  .dot { width:10px; height:10px; border-radius:50%; background:#9ca3af; }
+  .listening .dot { background:#e02424; animation:pulse 1s infinite; }
+  .speaking .dot { background:#2563eb; animation:pulse 1s infinite; }
+  .ready-mic .dot { background:var(--ok); }
+  @keyframes pulse { 0%{opacity:1} 50%{opacity:.25} 100%{opacity:1} }
+  .live { margin-top:8px; min-height:42px; padding:9px 12px; border-radius:10px; background:var(--card); font-size:15px; line-height:1.4; }
+  .int { color:var(--muted); }
+  .row { margin-top:8px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  button { font:inherit; cursor:pointer; padding:7px 14px; border-radius:8px; border:1px solid #d1d5db; background:#fff; color:#111; }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); font-weight:600; }
+  button.okbtn { background:var(--ok); color:#fff; border-color:var(--ok); font-weight:600; }
+  button:disabled { opacity:.45; cursor:default; }
+  label { font-size:14px; color:var(--muted); }
+  .msg { margin-top:6px; font-size:13px; color:#b7791f; }
+  .okmsg { margin-top:6px; font-size:13px; color:var(--ok); font-weight:600; }
+  .hint { font-size:13px; color:var(--muted); margin:6px 0 0; }
+</style>
+</head>
+<body>
+<div id="start">
+  <div class="row">
+    <button id="check_pre" class="okbtn">🎚 1. Check Microphone</button>
+    <button id="enable" class="primary">🎙 2. Start Voice Interview</button>
+  </div>
+  <p class="hint">Check your mic once before starting, then click <b>Start Voice Interview</b>. Speak after the interviewer finishes—your words fill the answer box so you can fix any typos before submitting.</p>
+  <div id="premeterwrap" hidden style="margin-top:8px">
+    <div style="height:8px;background:var(--card);border-radius:6px;overflow:hidden">
+      <div id="premeter" style="height:8px;width:0;background:#16a34a"></div>
+    </div>
+    <div class="hint" id="premetertxt"></div>
+  </div>
+  <div id="prestatus" class="okmsg"></div>
+</div>
+
+<div id="main" hidden>
+  <div id="status" class="status"><span class="dot"></span><span id="stext">Ready</span></div>
+  <div class="live" id="live">Speak after the interviewer finishes—words sync into the answer box for editing.</div>
+  <div class="row">
+    <button id="stop" class="primary" disabled>⏹ I'm done answering</button>
+    <button id="retry" hidden>↻ Retry</button>
+    <button id="test">🎚 Test mic</button>
+    <label><input type="checkbox" id="voiceon" checked> Interviewer voice</label>
+  </div>
+  <div id="meterwrap" hidden style="margin-top:8px">
+    <div style="height:8px;background:var(--card);border-radius:6px;overflow:hidden">
+      <div id="meter" style="height:8px;width:0;background:#1a8d4f"></div>
+    </div>
+    <div class="hint" id="metertxt"></div>
+  </div>
+  <div class="msg" id="msg"></div>
+</div>
+
+<script>
+(function () {
+  function send(type, data) { window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, data), "*"); }
+  function setHeight() { send("streamlit:setFrameHeight", { height: Math.max(66, document.body.scrollHeight + 6) }); }
+  const $ = (id) => document.getElementById(id);
+
+  let cfg = {}, enabled = false, pending = null, turn = null;
+  let rec = null, listening = false, finalText = "", interim = "", firstSpeech = 0, lastSpeech = 0, startedAt = 0;
+  let fatal = false, speakGuard = null, voices = [], testingMic = false;
+
+  function setStatus(kind, text) { $("status").className = "status " + kind; $("stext").textContent = text; }
+  function msg(t) { $("msg").textContent = t || ""; setHeight(); }
+
+  function updateDoneButton() {
+    const hasText = (finalText + " " + interim).trim().length > 0;
+    $("stop").disabled = !listening && !hasText;
+  }
+
+  // Push live transcript into the parent Streamlit textarea so the user can edit any misheard words anytime
+  function syncToParentBox(text) {
+    try {
+      const doc = window.parent.document;
+      const areas = Array.from(doc.querySelectorAll("textarea"));
+      if (!areas.length) return;
+      const target = areas[0];
+      const nativeSetter = Object.getOwnPropertyDescriptor(window.parent.HTMLTextAreaElement.prototype, "value").set;
+      nativeSetter.call(target, text);
+      target.dispatchEvent(new Event("input", { bubbles: true }));
+      target.dispatchEvent(new Event("change", { bubbles: true }));
+    } catch (_) {}
+  }
+
+  function loadVoices() { voices = window.speechSynthesis ? speechSynthesis.getVoices() : []; }
+  if (window.speechSynthesis) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
+  function pickVoice(lang) {
+    const l = (lang || "en-IN").toLowerCase();
+    return voices.find(v => v.lang.toLowerCase().replace("_", "-") === l) ||
+           voices.find(v => /^en[-_](in|gb)/i.test(v.lang)) || voices.find(v => /^en/i.test(v.lang)) || null;
+  }
+
+  function speak(text, done) {
+    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) { done(); return; }
+    speechSynthesis.cancel(); clearTimeout(speakGuard);
+    let finished = false;
+    const finish = () => { if (finished) return; finished = true; clearTimeout(speakGuard); done(); };
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = cfg.lang || "en-IN"; u.rate = 1.05;
+    const v = pickVoice(u.lang); if (v) u.voice = v;
+    u.onend = finish; u.onerror = finish;
+    speakGuard = setTimeout(finish, 2000 + text.split(/\s+/).length * 360);
+    setStatus("speaking", "Interviewer is asking question...");
+    $("stop").disabled = true;
+    speechSynthesis.speak(u);
+  }
+
+  function beginTurn() {
+    const a = pending; pending = null;
+    stopListening();
+    if (window.speechSynthesis) speechSynthesis.cancel();
+    turn = { nonce: a.nonce };
+    fatal = false; msg(""); $("retry").hidden = true;
+    if (a.listen) { finalText = ""; interim = ""; $("live").textContent = ""; }
+    const go = () => {
+      if (a.listen) startListening();
+      else { setStatus("", "Waiting for you"); updateDoneButton(); }
+    };
+    if (a.speak && $("voiceon").checked) speak(a.speak, go); else go();
+  }
+
+  function startListening() {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      setStatus("", "Speech recognition not supported");
+      msg("Type or edit your answer directly in the box on the right.");
+      updateDoneButton();
+      return;
+    }
+    finalText = ""; interim = ""; firstSpeech = 0; lastSpeech = 0; startedAt = Date.now(); listening = true;
+    rec = new SR(); rec.lang = cfg.lang || "en-IN"; rec.continuous = true; rec.interimResults = true;
+    rec.onresult = function (ev) {
+      let it = "";
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        const r = ev.results[i];
+        if (r.isFinal) finalText += r[0].transcript + " "; else it += r[0].transcript;
+      }
+      interim = it;
+      const now = Date.now();
+      if (!firstSpeech) firstSpeech = now;
+      lastSpeech = now;
+      const combined = (finalText + " " + interim).replace(/\s+/g, " ").trim();
+      if (combined) syncToParentBox(combined);
+      renderLive();
+      updateDoneButton();
+    };
+    rec.onerror = function (e) {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") fail("Microphone blocked. Allow Microphone in the address bar or type/edit on the right.");
+      else if (e.error === "network") fail("Speech service needs internet. Type/edit your answer on the right or press Retry.");
+      else if (e.error === "audio-capture") fail("No mic detected. Type/edit your answer on the right.");
+      else if (e.error !== "no-speech" && e.error !== "aborted") fail("Speech notice: " + e.error + ". Type/edit on the right or press Retry.");
+      else updateDoneButton();
+    };
+    rec.onend = function () {
+      if (listening && !fatal && !testingMic) { try { rec.start(); } catch (_) {} }
+      updateDoneButton();
+    };
+    try { rec.start(); } catch (_) {}
+    setStatus("listening", "Your turn — speak or type/edit on the right");
+    updateDoneButton();
+    renderLive();
+  }
+
+  function fail(text) {
+    fatal = true; msg(text); stopListening(); $("retry").hidden = false; setStatus("", "Edit or type on right");
+    updateDoneButton();
+  }
+
+  function stopListening() {
+    listening = false;
+    if (rec) { rec.onend = null; rec.onresult = null; try { rec.stop(); } catch (_) {} rec = null; }
+    updateDoneButton();
+  }
+
+  function renderLive() {
+    const f = finalText.replace(/\s+/g, " ").trim();
+    $("live").innerHTML = (f ? f + " " : "") + (interim ? '<span class="int">' + interim + "</span>" : "");
+    if (!f && !interim) $("live").textContent = "Listening... speak now (or type/edit in the box on the right)";
+    setHeight();
+  }
+
+  function finalize() {
+    stopListening();
+    // Prefer any edited text in the Streamlit textarea so user corrections are always preserved!
+    let edited = "";
+    try {
+      const areas = Array.from(window.parent.document.querySelectorAll("textarea"));
+      if (areas.length) edited = (areas[0].value || "").trim();
+    } catch (_) {}
+    const spoken = (finalText + " " + interim).replace(/\s+/g, " ").trim();
+    const text = edited || spoken;
+    const dur = firstSpeech ? Math.max(2, (lastSpeech - firstSpeech) / 1000) : Math.max(2, (Date.now() - startedAt) / 1000);
+    if (!text) {
+      msg("No answer text found yet. Speak or type your answer in the box on the right, then click 'I'm done answering'.");
+      $("retry").hidden = false;
+      setStatus("", "Ready for answer");
+      return;
+    }
+    syncToParentBox(text);
+    $("live").textContent = text;
+    setStatus("", "Sending answer...");
+    send("streamlit:setComponentValue", { value: { nonce: turn.nonce, transcript: text, duration: dur, seq: Date.now() }, dataType: "json" });
+  }
+
+  async function runMicTest(meterWrapId, meterId, txtId, onDone) {
+    testingMic = true;
+    msg("");
+    try {
+      const st = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const src = ctx.createMediaStreamSource(st);
+      const an = ctx.createAnalyser();
+      an.fftSize = 512;
+      src.connect(an);
+      const buf = new Uint8Array(an.fftSize);
+      let peak = 0;
+      $(meterWrapId).hidden = false;
+      $(txtId).textContent = "Testing for 3 seconds... speak toward your laptop";
+      setHeight();
+      const t0 = Date.now();
+      const iv = setInterval(function () {
+        an.getByteTimeDomainData(buf);
+        let m = 0;
+        for (const v of buf) m = Math.max(m, Math.abs(v - 128));
+        peak = Math.max(peak, m);
+        $(meterId).style.width = Math.min(100, m * 2.5) + "%";
+        if (Date.now() - t0 > 3000) {
+          clearInterval(iv);
+          st.getTracks().forEach(t => t.stop());
+          ctx.close();
+          testingMic = false;
+          const ok = peak > 5;
+          $(txtId).textContent = ok
+            ? "Confirmed: Microphone works and browser hears you."
+            : "No audio detected yet. Check Windows Sound Input & browser mic permission, or type directly.";
+          if (onDone) onDone(ok);
+          setHeight();
+        }
+      }, 100);
+    } catch (e) {
+      testingMic = false;
+      msg("Cannot open microphone (" + e.name + "). Type answers directly on the right or check permissions.");
+      if (onDone) onDone(false);
+    }
+  }
+
+  $("check_pre").onclick = function () {
+    $("check_pre").disabled = true;
+    runMicTest("premeterwrap", "premeter", "premetertxt", function (ok) {
+      $("check_pre").disabled = false;
+      $("prestatus").textContent = ok ? "✓ Microphone confirmed working" : "";
+    });
+  };
+
+  async function enable() {
+    if (testingMic) return;
+    $("enable").disabled = true;
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+      s.getTracks().forEach(t => t.stop());
+    } catch (_) {}
+    $("start").hidden = true; $("main").hidden = false; enabled = true;
+    if (pending) beginTurn(); else { setStatus("ready-mic", "Ready"); updateDoneButton(); }
+    setHeight();
+  }
+
+  $("enable").onclick = enable;
+  $("stop").onclick = finalize;
+  $("test").onclick = function () {
+    const wasListening = listening;
+    stopListening();
+    runMicTest("meterwrap", "meter", "metertxt", function () {
+      if (wasListening && !fatal) {
+        startListening();
+      } else {
+        setStatus("ready-mic", "Mic test complete");
+        updateDoneButton();
+      }
+    });
+  };
+  $("retry").onclick = function () { $("retry").hidden = true; msg(""); fatal = false; startListening(); };
+  new ResizeObserver(setHeight).observe(document.body);
+
+  window.addEventListener("message", function (e) {
+    if (!e.data || e.data.type !== "streamlit:render") return;
+    cfg = e.data.args || {};
+    const th = e.data.theme;
+    if (th) {
+      const r = document.documentElement.style;
+      if (th.textColor) r.setProperty("--fg", th.textColor);
+      if (th.secondaryBackgroundColor) r.setProperty("--card", th.secondaryBackgroundColor);
+      if (th.primaryColor) r.setProperty("--accent", th.primaryColor);
+    }
+    if (cfg.nonce && (!turn || turn.nonce !== cfg.nonce) && !(pending && pending.nonce === cfg.nonce)) {
+      pending = cfg; if (enabled) beginTurn();
+    }
+    setHeight();
+  });
+  send("streamlit:componentReady", { apiVersion: 1 });
+  setHeight();
+})();
+</script>
+</body>
+</html>
